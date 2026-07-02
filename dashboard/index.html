@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Solana Tracker Dashboard 🤖</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- ── HEADER / CONTROLS ────────────────────────────────────────────────── -->
+  <header class="header">
+    <div class="header-left">
+      <div class="sol-logo">
+        <svg viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M21.4 93.7c.7-.7 1.7-1.1 2.8-1.1h87c1.8 0 2.7 2.1 1.4 3.4l-16.2 16.2c-.7.7-1.7 1.1-2.8 1.1H6.6c-1.8 0-2.7-2.1-1.4-3.4L21.4 93.7z" fill="url(#g1)"/>
+          <path d="M21.4 16.8C22.1 16.1 23.1 15.7 24.2 15.7h87c1.8 0 2.7 2.1 1.4 3.4L96.4 35.3c-.7.7-1.7 1.1-2.8 1.1H6.6c-1.8 0-2.7-2.1-1.4-3.4L21.4 16.8z" fill="url(#g2)"/>
+          <path d="M96.6 55.2c-.7-.7-1.7-1.1-2.8-1.1H6.8c-1.8 0-2.7 2.1-1.4 3.4l16.2 16.2c.7.7 1.7 1.1 2.8 1.1h87c1.8 0 2.7-2.1 1.4-3.4L96.6 55.2z" fill="url(#g3)"/>
+          <defs>
+            <linearGradient id="g1" x1="6" y1="110" x2="112" y2="93" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#9945FF"/><stop offset="1" stop-color="#14F195"/>
+            </linearGradient>
+            <linearGradient id="g2" x1="6" y1="35" x2="112" y2="16" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#9945FF"/><stop offset="1" stop-color="#14F195"/>
+            </linearGradient>
+            <linearGradient id="g3" x1="6" y1="74" x2="112" y2="54" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#9945FF"/><stop offset="1" stop-color="#14F195"/>
+            </linearGradient>
+          </defs>
+        </svg>
+      </div>
+      <span class="app-title">Solana Tracker Bot</span>
+    </div>
+    
+    <!-- WebSocket Connection controls for remote connections -->
+    <div class="connection-settings">
+      <input type="text" id="ws-url-input" value="ws://localhost:3001" placeholder="ws://localhost:3001" title="WebSocket Endpoint" />
+      <button class="btn-conn" id="btn-connect">Connect</button>
+    </div>
+  </header>
+
+  <main class="dashboard-container">
+    <!-- ── LEFT BAR: Status & Control ────────────────────────────────────── -->
+    <aside class="sidebar">
+      <div class="card status-card">
+        <div class="status-row">
+          <div class="status-dot" id="status-dot"></div>
+          <span class="status-label" id="status-label">Disconnected</span>
+          <div class="status-badge" id="status-badge">OFFLINE</div>
+        </div>
+
+        <div class="wallet-box">
+          <span class="wallet-label">Tracked Wallet</span>
+          <span class="wallet-addr" id="wallet-addr">─</span>
+        </div>
+      </div>
+
+      <div class="controls">
+        <button class="btn-main btn-start" id="btn-start" disabled>
+          <span class="btn-icon-sym">▶</span> Start Bot
+        </button>
+        <button class="btn-main btn-stop" id="btn-stop" disabled>
+          <span class="btn-icon-sym">■</span> Stop
+        </button>
+      </div>
+    </aside>
+
+    <!-- ── CONTENT GRID: Alerts & Logs ───────────────────────────────────── -->
+    <section class="main-content">
+      <!-- COLUMN 1: Real-time alerts -->
+      <div class="content-panel">
+        <div class="section-title">
+          <span>🚨 Recent Transactions</span>
+          <span class="alert-count" id="alert-count">0</span>
+        </div>
+        <div class="alerts-list" id="alerts-list">
+          <div class="empty-state">
+            <div class="empty-icon">🔍</div>
+            <div>Waiting for meme token transactions...</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- COLUMN 2: Live logs -->
+      <div class="content-panel">
+        <div class="section-title">
+          <span>📋 Live Console Logs</span>
+          <button class="btn-clear" id="btn-clear">Clear</button>
+        </div>
+        <div class="log-console" id="log-console">
+          <div class="log-line log-info">── Waiting for connection to bot WebSocket ──</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

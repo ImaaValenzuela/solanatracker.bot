@@ -1,0 +1,25 @@
+{
+  "name": "solana-wallet-tracker-bot",
+  "version": "1.0.0",
+  "description": "Bot de Telegram que trackea compras de meme tokens en Solana",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js",
+    "dev": "node --watch bot.js",
+    "check": "node check-tx.js",
+    "ui": "xdg-open http://localhost:3000 || open http://localhost:3000 || start http://localhost:3000",
+    "dashboard": "xdg-open http://localhost:3000 || open http://localhost:3000 || start http://localhost:3000",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix"
+  },
+  "dependencies": {
+    "@solana/web3.js": "^1.95.3",
+    "axios": "^1.7.7",
+    "dotenv": "^16.4.5",
+    "node-telegram-bot-api": "^0.66.0",
+    "ws": "^8.21.0"
+  },
+  "devDependencies": {
+    "eslint": "^10.6.0"
+  }
+}
