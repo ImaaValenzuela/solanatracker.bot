@@ -10,7 +10,7 @@
 </head>
 <body>
 
-  <!-- ── HEADER / CONTROLS ────────────────────────────────────────────────── -->
+  <!-- ── HEADER ──────────────────────────────────────────────────────────── -->
   <header class="header">
     <div class="header-left">
       <div class="sol-logo">
@@ -34,15 +34,34 @@
       <span class="app-title">Solana Tracker Bot</span>
     </div>
     
-    <!-- WebSocket Connection controls for remote connections -->
     <div class="connection-settings">
       <input type="text" id="ws-url-input" value="ws://localhost:3001" placeholder="ws://localhost:3001" title="WebSocket Endpoint" />
       <button class="btn-conn" id="btn-connect">Connect</button>
     </div>
   </header>
 
+  <!-- ── NAVIGATION pill-shaped tab system ───────────────────────────────── -->
+  <nav class="navigation-bar">
+    <div class="nav-container">
+      <button class="tab-btn active" data-tab="live-tracker">
+        <span class="tab-icon">📢</span> Live Tracker
+      </button>
+      <button class="tab-btn" data-tab="wallet-scanner">
+        <span class="tab-icon">🔍</span> Wallet Scanner
+      </button>
+      <button class="tab-btn" data-tab="wallet-comparer">
+        <span class="tab-icon">📊</span> Compare Wallets
+      </button>
+      <button class="tab-btn" data-tab="tracker-settings">
+        <span class="tab-icon">⚙️</span> Tracked Wallets
+      </button>
+    </div>
+  </nav>
+
+  <!-- ── MAIN CONTAINER ─────────────────────────────────────────────────── -->
   <main class="dashboard-container">
-    <!-- ── LEFT BAR: Status & Control ────────────────────────────────────── -->
+    
+    <!-- ── LEFT SIDEBAR: Persistent Global Status ─────────────────────────── -->
     <aside class="sidebar">
       <div class="card status-card">
         <div class="status-row">
@@ -52,8 +71,8 @@
         </div>
 
         <div class="wallet-box">
-          <span class="wallet-label">Tracked Wallet</span>
-          <span class="wallet-addr" id="wallet-addr">─</span>
+          <span class="wallet-label">Tracked Wallets</span>
+          <span class="wallet-addr" id="wallet-addr">0 Wallets</span>
         </div>
       </div>
 
@@ -67,32 +86,247 @@
       </div>
     </aside>
 
-    <!-- ── CONTENT GRID: Alerts & Logs ───────────────────────────────────── -->
-    <section class="main-content">
-      <!-- COLUMN 1: Real-time alerts -->
-      <div class="content-panel">
-        <div class="section-title">
-          <span>🚨 Recent Transactions</span>
-          <span class="alert-count" id="alert-count">0</span>
-        </div>
-        <div class="alerts-list" id="alerts-list">
-          <div class="empty-state">
-            <div class="empty-icon">🔍</div>
-            <div>Waiting for meme token transactions...</div>
+    <!-- ── RIGHT CONTENT PANEL (Dynamic Tab Panels) ────────────────────────── -->
+    <section class="main-content-panel">
+      
+      <!-- ── TAB 1: LIVE TRACKER ─────────────────────────────────────────── -->
+      <div id="panel-live-tracker" class="tab-panel active">
+        <div class="live-tracker-layout">
+          <!-- COLUMN 1: Real-time alerts -->
+          <div class="content-panel">
+            <div class="section-title">
+              <span>🚨 Recent Transactions</span>
+              <span class="alert-count" id="alert-count">0</span>
+            </div>
+            <div class="alerts-list" id="alerts-list">
+              <div class="empty-state">
+                <div class="empty-icon">🔍</div>
+                <div>Waiting for meme token transactions...</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- COLUMN 2: Live logs -->
+          <div class="content-panel">
+            <div class="section-title">
+              <span>📋 Live Console Logs</span>
+              <button class="btn-clear" id="btn-clear">Clear</button>
+            </div>
+            <div class="log-console" id="log-console">
+              <div class="log-line log-info">── Waiting for connection to bot WebSocket ──</div>
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- COLUMN 2: Live logs -->
-      <div class="content-panel">
-        <div class="section-title">
-          <span>📋 Live Console Logs</span>
-          <button class="btn-clear" id="btn-clear">Clear</button>
-        </div>
-        <div class="log-console" id="log-console">
-          <div class="log-line log-info">── Waiting for connection to bot WebSocket ──</div>
+      <!-- ── TAB 2: WALLET SCANNER ───────────────────────────────────────── -->
+      <div id="panel-wallet-scanner" class="tab-panel">
+        <div class="content-panel">
+          <div class="section-title">
+            <span>🔍 Solana Wallet Performance Scanner</span>
+          </div>
+          
+          <!-- Scanner Input Form -->
+          <div class="search-form-card">
+            <div class="search-form-row">
+              <div class="input-group flex-2">
+                <label for="scan-address-input">Wallet Address</label>
+                <input type="text" id="scan-address-input" placeholder="Enter Solana wallet address (e.g. 4Be9Cv...)" />
+              </div>
+              <div class="input-group">
+                <label for="scan-range-select">Timeframe</label>
+                <select id="scan-range-select">
+                  <option value="1d">1 Day (24h)</option>
+                  <option value="1w">1 Week (7d)</option>
+                  <option value="1m">1 Month (30d)</option>
+                  <option value="all" selected>All (Recent 50 Tx)</option>
+                </select>
+              </div>
+              <button class="btn-main btn-start" id="btn-scan" style="margin-top: 19px; height: 38px;">
+                ⚡ Analyze Wallet
+              </button>
+            </div>
+          </div>
+
+          <!-- Loading Overlay -->
+          <div id="scan-loading" class="scan-loading-overlay" style="display: none;">
+            <div class="spinner"></div>
+            <div id="scan-loading-text" class="loading-text">Fetching transaction history...</div>
+          </div>
+
+          <!-- Scan Results Area -->
+          <div id="scan-results" class="scan-results-area" style="display: none;">
+            
+            <!-- Quick-track bar -->
+            <div id="scan-track-bar" style="margin-bottom: 16px; background: rgba(153, 69, 255, 0.1); border: 1px solid var(--sol-purple); padding: 12px 16px; border-radius: var(--radius-sm); display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+              <span style="font-size: 13px; font-weight: 500;">Like this wallet's performance? Add it to your live tracker:</span>
+              <button class="btn-conn connected" id="btn-scan-track-this" style="background: var(--sol-purple); border-color: var(--sol-purple);">➕ Track Wallet</button>
+            </div>
+            
+            <!-- Summary Metric Cards -->
+            <div class="metrics-grid">
+              <div class="metric-card">
+                <span class="metric-label">Net Profit / Loss</span>
+                <span id="scan-profit-value" class="metric-value positive">$0.00</span>
+                <span id="scan-profit-sol" class="metric-sub-value">0.00 SOL</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">Win Rate</span>
+                <span id="scan-winrate-value" class="metric-value">0.0%</span>
+                <span id="scan-win-ratio" class="metric-sub-value">0 Wins / 0 Losses</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">Trades Traded</span>
+                <span id="scan-trades-value" class="metric-value">0</span>
+                <span id="scan-tokens-count" class="metric-sub-value">0 Unique Tokens</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">Total Volume</span>
+                <span id="scan-volume-value" class="metric-value">$0.00</span>
+                <span id="scan-volume-sol" class="metric-sub-value">0.00 SOL</span>
+              </div>
+            </div>
+
+            <!-- Trades Detailed Table -->
+            <div class="table-container">
+              <table class="dashboard-table">
+                <thead>
+                  <tr>
+                    <th>Token</th>
+                    <th>Buys/Sells</th>
+                    <th>Spent (SOL)</th>
+                    <th>Received (SOL)</th>
+                    <th>Current Value (SOL)</th>
+                    <th>Net Profit</th>
+                    <th>ROI</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="scan-table-body">
+                  <!-- Dynamic rows go here -->
+                </tbody>
+              </table>
+            </div>
+
+          </div>
         </div>
       </div>
+
+      <!-- ── TAB 3: WALLET COMPARER ──────────────────────────────────────── -->
+      <div id="panel-wallet-comparer" class="tab-panel">
+        <div class="content-panel">
+          <div class="section-title">
+            <span>📊 Compare Multiple Wallets Side-By-Side</span>
+          </div>
+
+          <!-- Comparison controls -->
+          <div class="comparison-input-section">
+            <div class="card compare-form-card">
+              <h3>Interactive Wallet List</h3>
+              <div class="compare-add-row" style="display: flex; gap: 8px; margin-top: 10px; margin-bottom: 12px;">
+                <input type="text" id="compare-address-input" placeholder="Wallet Address" style="flex: 2;" />
+                <input type="text" id="compare-label-input" placeholder="Label (e.g. Whale A)" style="flex: 1;" />
+                <button class="btn-conn" id="btn-compare-add-wallet">Add Wallet</button>
+              </div>
+
+              <!-- List of addresses to compare -->
+              <div class="compare-list" id="compare-address-list">
+                <div class="compare-empty-list">No wallets added yet. Add wallets above or paste JSON below.</div>
+              </div>
+            </div>
+
+            <div class="card compare-form-card">
+              <h3>Import Wallets (JSON Format)</h3>
+              <textarea id="compare-json-input" placeholder='[&#10;  { "address": "4Be9CvxqHW6BYiRAxW9Q3xu1ycTMWaL5z8NX4HR3ha7t", "label": "Whale 1" }&#10;]' style="width: 100%; height: 80px; font-family: monospace; font-size: 11px; background: rgba(0,0,0,0.3); border: 1px solid var(--border); border-radius: 8px; padding: 8px; color: var(--text-primary); outline: none; resize: none;"></textarea>
+              <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
+                <button class="btn-conn" id="btn-compare-load-json">Parse JSON</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="margin: 16px 0; display: flex; justify-content: center;">
+            <button class="btn-main btn-start" id="btn-compare-run" style="max-width: 300px;">
+              🔥 Start Comparison Matrix
+            </button>
+          </div>
+
+          <!-- Comparison Loading -->
+          <div id="compare-loading" class="scan-loading-overlay" style="display: none; margin: 20px 0;">
+            <div class="spinner"></div>
+            <div class="loading-text">Scanning wallets and compiling leaderboard matrix...</div>
+          </div>
+
+          <!-- Comparison results matrix -->
+          <div id="compare-results" class="table-container" style="display: none;">
+            <table class="dashboard-table">
+              <thead>
+                <tr>
+                  <th>Rank</th>
+                  <th>Wallet Info</th>
+                  <th>Win Rate</th>
+                  <th>Net Profit (USD)</th>
+                  <th>Net Profit (SOL)</th>
+                  <th>Volume (USD)</th>
+                  <th>Trades</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="compare-table-body">
+                <!-- Dynamic comparison rows go here -->
+              </tbody>
+            </table>
+          </div>
+
+        </div>
+      </div>
+
+      <!-- ── TAB 4: TRACKED WALLETS ──────────────────────────────────────── -->
+      <div id="panel-tracker-settings" class="tab-panel">
+        <div class="content-panel">
+          <div class="section-title">
+            <span>⚙️ Manage Tracked Wallets (Live Alert System)</span>
+          </div>
+
+          <!-- Add Tracked Wallet Form -->
+          <div class="search-form-card" style="margin-bottom: 20px;">
+            <h3>Add Wallet to Live Alert Tracker</h3>
+            <div class="search-form-row" style="margin-top: 10px;">
+              <div class="input-group flex-2">
+                <label for="track-address-input">Solana Wallet Address</label>
+                <input type="text" id="track-address-input" placeholder="Enter Solana wallet address..." />
+              </div>
+              <div class="input-group">
+                <label for="track-label-input">Custom Label</label>
+                <input type="text" id="track-label-input" placeholder="e.g. Smart Money Sniper" />
+              </div>
+              <button class="btn-main btn-start" id="btn-track-add" style="margin-top: 19px; height: 38px;">
+                ➕ Add to Tracker
+              </button>
+            </div>
+          </div>
+
+          <!-- List of currently tracked wallets -->
+          <div class="card" style="background: rgba(0,0,0,0.2); padding: 0; overflow: hidden; border-radius: var(--radius-sm);">
+            <div class="table-container" style="margin: 0;">
+              <table class="dashboard-table">
+                <thead>
+                  <tr>
+                    <th>Label</th>
+                    <th>Wallet Address</th>
+                    <th>Live Status</th>
+                    <th style="text-align: right; padding-right: 20px;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="tracked-table-body">
+                  <!-- Dynamic tracked wallets list here -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+        </div>
+      </div>
+
     </section>
   </main>
 

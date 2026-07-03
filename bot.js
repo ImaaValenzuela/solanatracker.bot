@@ -17,7 +17,7 @@ const path = require('path');
 const WebSocket = require('ws');
 
 // ─── WEBSOCKET STATE ────────────────────────────────────────────────────────
-let subscriptionId = null;
+const activeSubscriptions = new Map(); // address -> subId
 const wsClients = new Set();
 let isBroadcastingLog = false;
 const logHistory = [];
@@ -107,8 +107,8 @@ function initWebSocketServer() {
     // Send initial status
     ws.send(JSON.stringify({
       type: 'status',
-      running: subscriptionId !== null,
-      wallet: WALLET_TO_TRACK
+      running: activeSubscriptions.size > 0,
+      wallets: getTrackedWallets()
     }));
 
     // Send log history to sync new connection
@@ -124,7 +124,7 @@ function initWebSocketServer() {
       try {
         const data = JSON.parse(message);
         if (data.action === 'start') {
-          if (subscriptionId === null) {
+          if (activeSubscriptions.size === 0) {
             await startTracking();
           }
           broadcastStatus();
@@ -134,9 +134,104 @@ function initWebSocketServer() {
         } else if (data.action === 'getStatus') {
           ws.send(JSON.stringify({
             type: 'status',
-            running: subscriptionId !== null,
-            wallet: WALLET_TO_TRACK
+            running: activeSubscriptions.size > 0,
+            wallets: getTrackedWallets()
           }));
+        } else if (data.action === 'addTracked') {
+          const { address, label } = data;
+          if (!address) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Address is required' }));
+            return;
+          }
+          try {
+            new PublicKey(address); // validate address
+          } catch (e) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Invalid Solana address' }));
+            return;
+          }
+          const wallets = getTrackedWallets();
+          if (wallets.some(w => w.address === address)) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Wallet is already tracked' }));
+            return;
+          }
+          wallets.push({ address, label: label || 'Unnamed Wallet' });
+          saveTrackedWallets(wallets);
+          
+          // If tracking is active, subscribe immediately
+          if (activeSubscriptions.size > 0) {
+            await startTrackingForWallet(address);
+          }
+          broadcastStatus();
+        } else if (data.action === 'removeTracked') {
+          const { address } = data;
+          let wallets = getTrackedWallets();
+          wallets = wallets.filter(w => w.address !== address);
+          saveTrackedWallets(wallets);
+          
+          // Stop tracking immediately for this wallet
+          if (activeSubscriptions.has(address)) {
+            const subId = activeSubscriptions.get(address);
+            await connection.removeOnLogsListener(subId).catch(console.error);
+            activeSubscriptions.delete(address);
+            console.log(`🛑 Suscripción cancelada para: ${address}`);
+          }
+          broadcastStatus();
+        } else if (data.action === 'updateTrackedLabel') {
+          const { address, label } = data;
+          if (!address) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Address is required' }));
+            return;
+          }
+          let wallets = getTrackedWallets();
+          const wallet = wallets.find(w => w.address === address);
+          if (wallet) {
+            wallet.label = label || 'Unnamed Wallet';
+            saveTrackedWallets(wallets);
+            console.log(`🏷️ Label updated for ${address}: ${wallet.label}`);
+            broadcastStatus();
+          } else {
+            ws.send(JSON.stringify({ type: 'error', message: 'Wallet address not tracked' }));
+          }
+        } else if (data.action === 'scanWallet') {
+          const { address, range } = data;
+          console.log(`🔍 Scanner: Analizando rendimiento de ${address} (${range})...`);
+          ws.send(JSON.stringify({ type: 'scanStatus', status: 'fetching_signatures', address }));
+          try {
+            const result = await scanWalletPerformance(address, range);
+            ws.send(JSON.stringify({ type: 'scanResult', address, range, result }));
+          } catch (err) {
+            console.error(`Error scanning wallet ${address}:`, err);
+            ws.send(JSON.stringify({ type: 'error', message: `Scan failed: ${err.message}` }));
+          }
+        } else if (data.action === 'compareWallets') {
+          const { wallets } = data;
+          console.log(`📊 Comparer: Analizando ${wallets.length} wallets...`);
+          ws.send(JSON.stringify({ type: 'compareStatus', status: 'scanning' }));
+          try {
+            const results = [];
+            for (const w of wallets) {
+              try {
+                const scanRes = await scanWalletPerformance(w.address, 'all');
+                results.push({
+                  address: w.address,
+                  label: w.label,
+                  stats: scanRes.stats,
+                  error: null
+                });
+              } catch (err) {
+                results.push({
+                  address: w.address,
+                  label: w.label,
+                  stats: null,
+                  error: err.message
+                });
+              }
+            }
+            ws.send(JSON.stringify({ type: 'compareResult', results }));
+          } catch (err) {
+            console.error('Error comparing wallets:', err);
+            ws.send(JSON.stringify({ type: 'error', message: `Comparison failed: ${err.message}` }));
+          }
         }
       } catch (err) {
         originalError.apply(console, ['❌ Error handling WS message:', err.message]);
@@ -152,8 +247,8 @@ function initWebSocketServer() {
 function broadcastStatus() {
   broadcastWS({
     type: 'status',
-    running: subscriptionId !== null,
-    wallet: WALLET_TO_TRACK
+    running: activeSubscriptions.size > 0,
+    wallets: getTrackedWallets()
   });
 }
 
@@ -221,7 +316,27 @@ function initHttpServer() {
 }
 
 // ─── CONFIG ────────────────────────────────────────────────────────────────
-const WALLET_TO_TRACK = '4Be9CvxqHW6BYiRAxW9Q3xu1ycTMWaL5z8NX4HR3ha7t';
+const TRACKED_WALLETS_FILE = path.join(__dirname, 'tracked_wallets.json');
+
+function getTrackedWallets() {
+  try {
+    if (fs.existsSync(TRACKED_WALLETS_FILE)) {
+      const data = fs.readFileSync(TRACKED_WALLETS_FILE, 'utf8');
+      return JSON.parse(data);
+    }
+  } catch (err) {
+    console.error('Error reading tracked_wallets.json:', err.message);
+  }
+  return [{ address: '4Be9CvxqHW6BYiRAxW9Q3xu1ycTMWaL5z8NX4HR3ha7t', label: 'Default Tracker Wallet' }];
+}
+
+function saveTrackedWallets(wallets) {
+  try {
+    fs.writeFileSync(TRACKED_WALLETS_FILE, JSON.stringify(wallets, null, 2), 'utf8');
+  } catch (err) {
+    console.error('Error writing tracked_wallets.json:', err.message);
+  }
+}
 const TELEGRAM_TOKEN   = process.env.TELEGRAM_TOKEN;   // Token del bot (@BotFather)
 let TELEGRAM_CHAT_ID   = process.env.TELEGRAM_CHAT_ID; // ID del grupo (negativo, ej: -1001234567890)
 const RPC_WS_URL       = process.env.RPC_WS_URL  || 'wss://api.mainnet-beta.solana.com';
@@ -295,7 +410,7 @@ const connection = new Connection(RPC_HTTP_URL, {
   disableRetryOnRateLimit: true, // Evita los molestos logs de reintento internos de web3.js en 429
 });
 
-const walletPubkey = new PublicKey(WALLET_TO_TRACK);
+// Variable walletPubkey eliminada por soporte multi-wallet
 
 // Cache de txs ya procesadas (evita duplicados por re-delivery del WS)
 const processedTxs = new Set();
@@ -484,9 +599,9 @@ function getDexName(accountKeys) {
 }
 
 /** Analiza los cambios de balance de tokens en la tx para detectar compras y ventas */
-function analyzeTokenChanges(meta, accountKeys) {
+function analyzeTokenChanges(meta, accountKeys, walletAddress) {
   const walletIndex = accountKeys.findIndex(
-    k => (k.pubkey?.toString() || k.toString()) === WALLET_TO_TRACK
+    k => (k.pubkey?.toString() || k.toString()) === walletAddress
   );
   if (walletIndex === -1) return null;
 
@@ -496,12 +611,12 @@ function analyzeTokenChanges(meta, accountKeys) {
   // Recopilar todos los mints únicos de pre y post balances de la wallet trackeada
   const mints = new Set();
   for (const b of preBalances) {
-    if (b.owner === WALLET_TO_TRACK) {
+    if (b.owner === walletAddress) {
       mints.add(b.mint);
     }
   }
   for (const b of postBalances) {
-    if (b.owner === WALLET_TO_TRACK) {
+    if (b.owner === walletAddress) {
       mints.add(b.mint);
     }
   }
@@ -512,8 +627,8 @@ function analyzeTokenChanges(meta, accountKeys) {
   for (const mint of mints) {
     if (STABLE_TOKENS.has(mint)) continue;
 
-    const pre = preBalances.find(b => b.mint === mint && b.owner === WALLET_TO_TRACK);
-    const post = postBalances.find(b => b.mint === mint && b.owner === WALLET_TO_TRACK);
+    const pre = preBalances.find(b => b.mint === mint && b.owner === walletAddress);
+    const post = postBalances.find(b => b.mint === mint && b.owner === walletAddress);
 
     const preAmt = Number(pre?.uiTokenAmount?.uiAmount || 0);
     const postAmt = Number(post?.uiTokenAmount?.uiAmount || 0);
@@ -545,8 +660,9 @@ function analyzeTokenChanges(meta, accountKeys) {
 
 // ─── MENSAJE TELEGRAM ───────────────────────────────────────────────────────
 
-async function sendBuyAlert({ txSignature, dex, tokenInfo, mint, amountBought, solSpent, entryPriceUsd, entryMcUsd, isHistorical = false }) {
+async function sendBuyAlert({ txSignature, dex, tokenInfo, mint, amountBought, solSpent, entryPriceUsd, entryMcUsd, walletAddress, isHistorical = false }) {
   const symbol = tokenInfo?.symbol || mint.slice(0, 6) + '...';
+  const label = getTrackedWallets().find(w => w.address === walletAddress)?.label || 'Wallet';
   const name   = tokenInfo?.name   || 'Token desconocido';
 
   const priceStr = entryPriceUsd
@@ -561,7 +677,7 @@ async function sendBuyAlert({ txSignature, dex, tokenInfo, mint, amountBought, s
   const msg = [
     `🚨 *COMPRA DETECTADA* 🚨`,
     ``,
-    `👛 Wallet: \`${WALLET_TO_TRACK.slice(0,8)}...${WALLET_TO_TRACK.slice(-4)}\``,
+    `👛 Wallet: \`${walletAddress.slice(0,8)}...${walletAddress.slice(-4)}\` (${label})`,
     ``,
     `🪙 Token: *${symbol}* (${name})`,
     `📬 Mint: \`${mint}\``,
@@ -571,7 +687,7 @@ async function sendBuyAlert({ txSignature, dex, tokenInfo, mint, amountBought, s
     `💎 Market Cap al comprar: *${mcStr}*`,
     dexLabel,
     `🔗 [Ver TX](https://solscan.io/tx/${txSignature})`,
-    `🔎 [Ver Token](https://dexscreener.com/solana/${mint}?maker=${WALLET_TO_TRACK})`,
+    `🔎 [Ver Token](https://dexscreener.com/solana/${mint}?maker=${walletAddress})`,
     `⏱ ${new Date().toLocaleTimeString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}`,
   ].filter(Boolean).join('\n');
 
@@ -584,7 +700,7 @@ async function sendBuyAlert({ txSignature, dex, tokenInfo, mint, amountBought, s
           [
             {
               text: '🔎 DexScreener (Wallet)',
-              url: `https://dexscreener.com/solana/${mint}?maker=${WALLET_TO_TRACK}`
+              url: `https://dexscreener.com/solana/${mint}?maker=${walletAddress}`
             },
             {
               text: '🔗 Ver TX',
@@ -599,8 +715,9 @@ async function sendBuyAlert({ txSignature, dex, tokenInfo, mint, amountBought, s
   console.log(`✅ Alerta enviada (COMPRA): ${symbol} | CA: ${mint} | Precio: ${priceStr} | MC: ${mcStr} | TX: ${txSignature.slice(0,16)}...`);
 }
 
-async function sendSellAlert({ txSignature, dex, tokenInfo, mint, amountSold, solReceived, exitPriceUsd, exitMcUsd, isHistorical = false }) {
+async function sendSellAlert({ txSignature, dex, tokenInfo, mint, amountSold, solReceived, exitPriceUsd, exitMcUsd, walletAddress, isHistorical = false }) {
   const symbol = tokenInfo?.symbol || mint.slice(0, 6) + '...';
+  const label = getTrackedWallets().find(w => w.address === walletAddress)?.label || 'Wallet';
   const name   = tokenInfo?.name   || 'Token desconocido';
 
   const priceStr = exitPriceUsd
@@ -615,7 +732,7 @@ async function sendSellAlert({ txSignature, dex, tokenInfo, mint, amountSold, so
   const msg = [
     `🟢 *VENTA DETECTADA* 🟢`,
     ``,
-    `👛 Wallet: \`${WALLET_TO_TRACK.slice(0,8)}...${WALLET_TO_TRACK.slice(-4)}\``,
+    `👛 Wallet: \`${walletAddress.slice(0,8)}...${walletAddress.slice(-4)}\` (${label})`,
     ``,
     `🪙 Token: *${symbol}* (${name})`,
     `📬 Mint: \`${mint}\``,
@@ -625,7 +742,7 @@ async function sendSellAlert({ txSignature, dex, tokenInfo, mint, amountSold, so
     `💎 Market Cap al vender: *${mcStr}*`,
     dexLabel,
     `🔗 [Ver TX](https://solscan.io/tx/${txSignature})`,
-    `🔎 [Ver Token](https://dexscreener.com/solana/${mint}?maker=${WALLET_TO_TRACK})`,
+    `🔎 [Ver Token](https://dexscreener.com/solana/${mint}?maker=${walletAddress})`,
     `⏱ ${new Date().toLocaleTimeString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}`,
   ].filter(Boolean).join('\n');
 
@@ -638,7 +755,7 @@ async function sendSellAlert({ txSignature, dex, tokenInfo, mint, amountSold, so
           [
             {
               text: '🔎 DexScreener (Wallet)',
-              url: `https://dexscreener.com/solana/${mint}?maker=${WALLET_TO_TRACK}`
+              url: `https://dexscreener.com/solana/${mint}?maker=${walletAddress}`
             },
             {
               text: '🔗 Ver TX',
@@ -655,7 +772,7 @@ async function sendSellAlert({ txSignature, dex, tokenInfo, mint, amountSold, so
 
 // ─── PROCESADOR DE TX ───────────────────────────────────────────────────────
 
-async function processTransaction(signature, isHistorical = false) {
+async function processTransaction(signature, walletAddress, isHistorical = false) {
   if (processedTxs.has(signature)) return;
   processedTxs.add(signature);
 
@@ -676,7 +793,7 @@ async function processTransaction(signature, isHistorical = false) {
     // Solo procesar si involucra un DEX
     if (!dex) return;
 
-    const changes = analyzeTokenChanges(tx.meta, accountKeys);
+    const changes = analyzeTokenChanges(tx.meta, accountKeys, walletAddress);
     if (!changes) return;
 
     const { gained, lost, solChange } = changes;
@@ -716,6 +833,7 @@ async function processTransaction(signature, isHistorical = false) {
           solSpent:     solSpent > 0 ? solSpent : 0,
           entryPriceUsd,
           entryMcUsd,
+          walletAddress,
           isHistorical,
         });
       }
@@ -756,6 +874,7 @@ async function processTransaction(signature, isHistorical = false) {
           solReceived:  solReceived > 0 ? solReceived : 0,
           exitPriceUsd,
           exitMcUsd,
+          walletAddress,
           isHistorical,
         });
       }
@@ -768,11 +887,11 @@ async function processTransaction(signature, isHistorical = false) {
 }
 
 /** Carga y analiza las transacciones de las últimas 24 horas para poblar la UI al arrancar */
-async function loadHistoricalTransactions() {
-  console.log(`⏳ Cargando historial de transacciones de las últimas 24hs...`);
+async function loadHistoricalTransactionsForWallet(walletAddress) {
+  console.log(`⏳ Cargando historial de las últimas 24hs para: ${walletAddress}...`);
   try {
-    // Reducir límite a 15 firmas para evitar sobrecargar RPCs públicos
-    const signaturesInfo = await getSignaturesForAddressWithRetry(walletPubkey, { limit: 15 });
+    const pubkey = new PublicKey(walletAddress);
+    const signaturesInfo = await getSignaturesForAddressWithRetry(pubkey, { limit: 10 });
     const nowSec = Math.floor(Date.now() / 1000);
     const oneDaySec = 24 * 60 * 60;
     
@@ -781,66 +900,94 @@ async function loadHistoricalTransactions() {
       .filter(info => info.blockTime && (nowSec - info.blockTime) <= oneDaySec)
       .map(info => info.signature);
 
-    console.log(`🔍 Se encontraron ${recentSignatures.length} transacciones en las últimas 24 horas. Analizando secuencialmente...`);
+    console.log(`🔍 Wallet ${walletAddress.slice(0,8)}: Se encontraron ${recentSignatures.length} transacciones recientes.`);
 
-    // Procesar de forma secuencial con un delay generoso de 1.5s para no recibir 429 en RPC público
+    // Procesar de forma secuencial con delay para evitar rate limits
     for (const sig of recentSignatures) {
-      await processTransaction(sig, true);
+      await processTransaction(sig, walletAddress, true);
       await new Promise(resolve => setTimeout(resolve, 1500));
     }
-    console.log(`✅ Historial de 24hs cargado y analizado.`);
+    console.log(`✅ Historial cargado para ${walletAddress}`);
   } catch (err) {
-    console.error(`❌ Error al cargar historial:`, err.message);
+    console.error(`❌ Error al cargar historial para ${walletAddress}:`, err.message);
+  }
+}
+
+async function loadHistoricalTransactionsForAll() {
+  const wallets = getTrackedWallets();
+  for (const w of wallets) {
+    await loadHistoricalTransactionsForWallet(w.address);
+    await new Promise(resolve => setTimeout(resolve, 2000));
   }
 }
 
 // ─── SUSCRIPCIÓN WS ─────────────────────────────────────────────────────────
 
+async function startTrackingForWallet(walletAddress) {
+  if (activeSubscriptions.has(walletAddress)) return;
+  try {
+    const pubkey = new PublicKey(walletAddress);
+    const subId = connection.onLogs(
+      pubkey,
+      async (logs) => {
+        if (logs.err) return;
+        await processTransaction(logs.signature, walletAddress);
+      },
+      'confirmed'
+    );
+    activeSubscriptions.set(walletAddress, subId);
+    console.log(`👁 Trackeando: ${walletAddress} | Sub ID: ${subId}`);
+  } catch (err) {
+    console.error(`Error al suscribir logs para ${walletAddress}:`, err.message);
+  }
+}
+
 async function startTracking() {
-  if (subscriptionId !== null) {
+  if (activeSubscriptions.size > 0) {
     console.log('⚠️ El bot ya está trackeando.');
     return;
   }
   console.log(`🤖 Bot iniciado`);
-  console.log(`👁 Trackeando: ${WALLET_TO_TRACK}`);
   console.log(`📢 Chat ID: ${TELEGRAM_CHAT_ID}`);
   console.log(`🔌 RPC: ${RPC_HTTP_URL}`);
   console.log(`─────────────────────────────────`);
 
+  const wallets = getTrackedWallets();
+  if (wallets.length === 0) {
+    console.warn('⚠️ No hay wallets configuradas para trackear.');
+  }
+
   // Mensaje de inicio al grupo
+  const listStr = wallets.map(w => `- \`${w.address.slice(0,8)}...${w.address.slice(-4)}\` (${w.label})`).join('\n');
   await sendTelegramMessage(
     TELEGRAM_CHAT_ID,
-    `🟢 *Bot iniciado*\n👛 Trackeando wallet:\n\`${WALLET_TO_TRACK}\`\n\nSe notificará cada compra de meme tokens en tiempo real.`,
+    `🟢 *Bot iniciado*\n👛 Trackeando wallets:\n${listStr}\n\nSe notificará cada compra de meme tokens en tiempo real.`,
     { parse_mode: 'Markdown' }
   ).catch(console.error);
 
-  // Suscribir a logs de la wallet (trigger más rápido que onAccountChange)
-  subscriptionId = connection.onLogs(
-    walletPubkey,
-    async (logs) => {
-      if (logs.err) return; // ignorar txs fallidas
-      await processTransaction(logs.signature);
-    },
-    'confirmed'
-  );
+  for (const wallet of wallets) {
+    await startTrackingForWallet(wallet.address);
+  }
 
-  console.log(`✅ Suscripción activa (ID: ${subscriptionId})`);
+  console.log(`✅ Suscripciones activas (${activeSubscriptions.size})`);
 
   // Cargar historial en segundo plano
-  loadHistoricalTransactions().catch(console.error);
+  loadHistoricalTransactionsForAll().catch(console.error);
 }
 
 async function stopTracking() {
-  if (subscriptionId === null) {
+  if (activeSubscriptions.size === 0) {
     console.log('⚠️ El bot ya está detenido.');
     return;
   }
   try {
-    await connection.removeOnLogsListener(subscriptionId);
-    console.log(`🛑 Suscripción cancelada (ID: ${subscriptionId})`);
-    subscriptionId = null;
+    for (const [address, subId] of activeSubscriptions.entries()) {
+      await connection.removeOnLogsListener(subId).catch(console.error);
+      console.log(`🛑 Suscripción cancelada para: ${address} (Sub ID: ${subId})`);
+    }
+    activeSubscriptions.clear();
   } catch (err) {
-    console.error('❌ Error al cancelar la suscripción:', err.message);
+    console.error('❌ Error al cancelar las suscripciones:', err.message);
   }
 }
 
@@ -849,9 +996,7 @@ async function stopTracking() {
 async function reconnect() {
   console.log('🔄 Reconectando WebSocket...');
   try {
-    if (subscriptionId !== null) {
-      await connection.removeOnLogsListener(subscriptionId).catch(() => {});
-    }
+    await stopTracking().catch(() => {});
     await startTracking();
   } catch (err) {
     console.error('❌ Error en reconexión:', err.message);
@@ -861,7 +1006,7 @@ async function reconnect() {
 
 // Detectar desconexión (el WS de Solana a veces se cae)
 setInterval(async () => {
-  if (subscriptionId === null) return;
+  if (activeSubscriptions.size === 0) return;
   try {
     await connection.getSlot(); // ping
   } catch {
@@ -869,6 +1014,205 @@ setInterval(async () => {
     reconnect();
   }
 }, 30_000);
+
+// ─── ANALIZADOR DE RENDIMIENTO ───────────────────────────────────────────────
+
+async function scanWalletPerformance(address, range) {
+  const pubkey = new PublicKey(address);
+  const signaturesInfo = await getSignaturesForAddressWithRetry(pubkey, { limit: 50 });
+  const nowSec = Math.floor(Date.now() / 1000);
+  let timeLimit = 0;
+  if (range === '1d') timeLimit = nowSec - 24 * 3600;
+  else if (range === '1w') timeLimit = nowSec - 7 * 24 * 3600;
+  else if (range === '1m') timeLimit = nowSec - 30 * 24 * 3600;
+
+  const relevantSigs = signaturesInfo.filter(info => {
+    if (info.err) return false;
+    if (range === 'all') return true;
+    return info.blockTime && info.blockTime >= timeLimit;
+  });
+
+  const signaturesToFetch = relevantSigs.map(info => info.signature);
+  const txs = await getParsedTransactionsInBatches(getActiveConnection(), signaturesToFetch, 10);
+
+  const tokenTrades = {};
+  for (const tx of txs) {
+    if (!tx || tx.meta?.err) continue;
+    const accountKeys = tx.transaction?.message?.accountKeys || [];
+    const dex = getDexName(accountKeys);
+    if (!dex) continue;
+
+    const changes = analyzeTokenChanges(tx.meta, accountKeys, address);
+    if (!changes) continue;
+
+    const { gained, lost, solChange } = changes;
+    const blockTime = tx.blockTime;
+    const signature = tx.transaction.signatures[0];
+
+    if (gained.length > 0) {
+      for (const token of gained) {
+        if (!tokenTrades[token.mint]) {
+          tokenTrades[token.mint] = { mint: token.mint, symbol: '', name: '', buys: [], sells: [], currentPrice: null };
+        }
+        tokenTrades[token.mint].buys.push({
+          amount: token.amount,
+          solSpent: solChange > 0 ? solChange : 0,
+          blockTime,
+          signature,
+          dex
+        });
+      }
+    }
+
+    if (lost.length > 0) {
+      for (const token of lost) {
+        if (!tokenTrades[token.mint]) {
+          tokenTrades[token.mint] = { mint: token.mint, symbol: '', name: '', buys: [], sells: [], currentPrice: null };
+        }
+        tokenTrades[token.mint].sells.push({
+          amount: token.amount,
+          solReceived: solChange < 0 ? -solChange : 0,
+          blockTime,
+          signature,
+          dex
+        });
+      }
+    }
+  }
+
+  const mints = Object.keys(tokenTrades);
+  const solPrice = await getSolPrice();
+  
+  let prices = {};
+  if (mints.length > 0) {
+    try {
+      const res = await axios.get(`https://price.jup.ag/v6/price?ids=${mints.join(',')}&vsToken=USDC`, { timeout: 5000 });
+      prices = res.data?.data || {};
+    } catch (err) {
+      console.warn('Error fetching batch prices in scanWalletPerformance:', err.message);
+    }
+  }
+
+  await Promise.all(mints.map(async (mint) => {
+    const info = await getTokenInfo(mint);
+    tokenTrades[mint].symbol = info?.symbol || mint.slice(0, 6);
+    tokenTrades[mint].name = info?.name || 'Desconocido';
+    tokenTrades[mint].currentPrice = prices[mint]?.price || null;
+  }));
+
+  const tradesList = [];
+  let totalTradesCount = 0;
+  let totalVolumeSol = 0;
+  let totalProfitSol = 0;
+  let wins = 0;
+  let losses = 0;
+
+  for (const mint of mints) {
+    const item = tokenTrades[mint];
+    let totalSpentSol = 0;
+    let totalReceivedSol = 0;
+    let totalBoughtTokens = 0;
+    let totalSoldTokens = 0;
+
+    for (const buy of item.buys) {
+      totalSpentSol += buy.solSpent;
+      totalBoughtTokens += buy.amount;
+    }
+    for (const sell of item.sells) {
+      totalReceivedSol += sell.solReceived;
+      totalSoldTokens += sell.amount;
+    }
+
+    const remainingTokens = Math.max(0, totalBoughtTokens - totalSoldTokens);
+    let currentValueUsd = 0;
+    let currentValueSol = 0;
+
+    if (remainingTokens > 0 && item.currentPrice) {
+      currentValueUsd = remainingTokens * item.currentPrice;
+      currentValueSol = currentValueUsd / solPrice;
+    }
+
+    const netProfitSol = totalReceivedSol + currentValueSol - totalSpentSol;
+    const netProfitUsd = netProfitSol * solPrice;
+    const totalTokenVolumeSol = totalSpentSol + totalReceivedSol;
+    
+    totalTradesCount += item.buys.length + item.sells.length;
+    totalVolumeSol += totalTokenVolumeSol;
+    totalProfitSol += netProfitSol;
+
+    if (netProfitSol > 0.001) {
+      wins++;
+    } else if (netProfitSol < -0.001) {
+      losses++;
+    }
+
+    tradesList.push({
+      mint,
+      symbol: item.symbol,
+      name: item.name,
+      totalBought: totalBoughtTokens,
+      totalSold: totalSoldTokens,
+      remaining: remainingTokens,
+      spentSol: totalSpentSol,
+      receivedSol: totalReceivedSol,
+      currentValueSol,
+      currentValueUsd,
+      netProfitSol,
+      netProfitUsd,
+      roi: totalSpentSol > 0 ? (netProfitSol / totalSpentSol) * 100 : 0,
+      buysCount: item.buys.length,
+      sellsCount: item.sells.length,
+      lastTradeTime: Math.max(
+        ...item.buys.map(b => b.blockTime || 0),
+        ...item.sells.map(s => s.blockTime || 0)
+      )
+    });
+  }
+
+  tradesList.sort((a, b) => b.netProfitSol - a.netProfitSol);
+  const totalTokensTraded = mints.length;
+  const winRate = totalTokensTraded > 0 ? (wins / totalTokensTraded) * 100 : 0;
+
+  return {
+    stats: {
+      totalTrades: totalTradesCount,
+      totalVolumeSol,
+      totalVolumeUsd: totalVolumeSol * solPrice,
+      netProfitSol: totalProfitSol,
+      netProfitUsd: totalProfitSol * solPrice,
+      tokensTradedCount: totalTokensTraded,
+      winRate,
+      wins,
+      losses,
+      solPrice
+    },
+    trades: tradesList
+  };
+}
+
+async function getParsedTransactionsInBatches(connection, signatures, batchSize = 10) {
+  const results = [];
+  for (let i = 0; i < signatures.length; i += batchSize) {
+    const batch = signatures.slice(i, i + batchSize);
+    try {
+      const txs = await connection.getParsedTransactions(batch, {
+        maxSupportedTransactionVersion: 0,
+        commitment: 'confirmed'
+      });
+      results.push(...txs);
+    } catch (err) {
+      console.warn(`Error fetching batch starting at index ${i}:`, err.message);
+      for (const sig of batch) {
+        const tx = await getParsedTransactionWithRetry(sig);
+        results.push(tx);
+      }
+    }
+    if (i + batchSize < signatures.length) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+  }
+  return results;
+}
 
 // ─── ARRANQUE ───────────────────────────────────────────────────────────────
 initHttpServer();
