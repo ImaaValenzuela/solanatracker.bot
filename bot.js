@@ -396,7 +396,7 @@ if (!TELEGRAM_TOKEN || !TELEGRAM_CHAT_ID) {
 }
 
 const bot        = new TelegramBot(TELEGRAM_TOKEN, {
-  polling: false,
+  polling: true,
   request: {
     agentOptions: {
       keepAlive: true,
@@ -414,6 +414,339 @@ const connection = new Connection(RPC_HTTP_URL, {
 
 // Cache de txs ya procesadas (evita duplicados por re-delivery del WS)
 const processedTxs = new Set();
+
+// ─── PHANES REPLICA STATE & HELPERS ─────────────────────────────────────────
+const ATH_CACHE_FILE = path.join(__dirname, 'ath_cache.json');
+let athCache = {};
+
+function loadAthCache() {
+  try {
+    if (fs.existsSync(ATH_CACHE_FILE)) {
+      athCache = JSON.parse(fs.readFileSync(ATH_CACHE_FILE, 'utf8'));
+    }
+  } catch (err) {
+    console.error('Error reading ath_cache.json:', err.message);
+  }
+}
+
+function saveAthCache() {
+  try {
+    fs.writeFileSync(ATH_CACHE_FILE, JSON.stringify(athCache, null, 2), 'utf8');
+  } catch (err) {
+    console.error('Error writing ath_cache.json:', err.message);
+  }
+}
+
+function updateAth(mint, marketCap) {
+  if (!marketCap) return null;
+  const currentMc = Number(marketCap);
+  if (!athCache[mint] || currentMc > athCache[mint].mc) {
+    athCache[mint] = {
+      mc: currentMc,
+      time: Date.now()
+    };
+    saveAthCache();
+  }
+  return athCache[mint];
+}
+
+function getAthInfo(mint, currentMc) {
+  const ath = updateAth(mint, currentMc);
+  if (!ath) return { mcStr: 'N/D', pctStr: '', timeStr: '' };
+
+  const athMc = ath.mc;
+  const pctDown = athMc > 0 && currentMc ? Math.round(((athMc - currentMc) / athMc) * 100) : 0;
+  const timeAgoMs = Date.now() - ath.time;
+  const minsAgo = Math.round(timeAgoMs / 60000);
+  
+  let timeStr = `${minsAgo}m`;
+  if (minsAgo >= 60) {
+    const hours = Math.floor(minsAgo / 60);
+    timeStr = `${hours}h`;
+    if (hours >= 24) {
+      timeStr = `${Math.floor(hours / 24)}d`;
+    }
+  }
+
+  return {
+    mcStr: formatUsd(athMc),
+    pctStr: pctDown > 0 ? `(-${pctDown}%)` : '',
+    timeStr: minsAgo > 0 ? `/ ${timeStr}` : ''
+  };
+}
+
+function formatPriceWithSubscripts(price) {
+  if (price === null || price === undefined) return 'N/D';
+  const num = Number(price);
+  if (isNaN(num)) return 'N/D';
+  if (num >= 0.1) return `$${num.toFixed(4)}`;
+  if (num === 0) return '$0.00';
+
+  const str = num.toFixed(20);
+  const match = str.match(/^0\.(0+)/);
+  if (match) {
+    const zerosCount = match[1].length;
+    if (zerosCount >= 4) {
+      const remainingDigits = str.slice(2 + zerosCount).replace(/0+$/, '').slice(0, 4);
+      const subscripts = ['₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'];
+      const subscriptStr = zerosCount
+        .toString()
+        .split('')
+        .map(digit => subscripts[parseInt(digit, 10)])
+        .join('');
+      return `$0.0${subscriptStr}${remainingDigits}`;
+    }
+  }
+  return `$${num.toFixed(6)}`;
+}
+
+function formatUrl(url) {
+  if (!url) return '';
+  if (url.startsWith('http://') || url.startsWith('https://')) return url;
+  return `https://${url}`;
+}
+
+async function sendTokenInfoReply(chatId, mint, messageIdToEdit = null) {
+  try {
+    const [dexRes, rugRes] = await Promise.all([
+      axios.get(`https://api.dexscreener.com/latest/dex/tokens/${mint}`, { timeout: 6000 }).catch(() => null),
+      axios.get(`https://api.rugcheck.xyz/v1/tokens/${mint}/report`, { timeout: 6000 }).catch(() => null)
+    ]);
+
+    const dexData = dexRes?.data || {};
+    const rugData = rugRes?.data || {};
+
+    const pairs = dexData.pairs || [];
+    if (pairs.length === 0 && !messageIdToEdit) {
+      return; // Ignore if no pairs found (probably a wallet address)
+    }
+
+    const pair = pairs[0] || {};
+    const baseToken = pair.baseToken || {};
+    const name = rugData.fileMeta?.name || baseToken.name || 'Token Desconocido';
+    const symbol = rugData.fileMeta?.symbol || baseToken.symbol || 'DESCONOCIDO';
+
+    let extraMeta = {};
+    if (rugData.tokenMeta?.uri) {
+      try {
+        const metaRes = await axios.get(rugData.tokenMeta.uri, { timeout: 3000 });
+        extraMeta = metaRes.data || {};
+      } catch {
+        // Ignorar error al traer metadata IPFS
+      }
+    }
+
+    const imageUrl = extraMeta.image || rugData.fileMeta?.image || pair.info?.imageUrl || null;
+
+    let ageStr = 'N/D';
+    if (pair.pairCreatedAt) {
+      const ageMs = Date.now() - pair.pairCreatedAt;
+      const ageMins = Math.round(ageMs / 60000);
+      if (ageMins < 60) {
+        ageStr = `${ageMins}m`;
+      } else {
+        const hours = Math.floor(ageMins / 60);
+        if (hours < 24) {
+          ageStr = `${hours}h`;
+        } else {
+          ageStr = `${Math.floor(hours / 24)}d`;
+        }
+      }
+    }
+
+    const totalHolders = rugData.totalHolders || 0;
+    const holdersStr = totalHolders ? `♾️ ${totalHolders}` : '♾️ N/D';
+
+    const priceUsd = pair.priceUsd ? Number(pair.priceUsd) : null;
+    const priceChangeH1 = pair.priceChange?.h1 || 0;
+    const priceChange24h = pair.priceChange?.h24 || 0;
+
+    const priceFormatted = formatPriceWithSubscripts(priceUsd);
+    const priceChangeStr = priceChange24h !== null ? `(${priceChange24h > 0 ? '+' : ''}${priceChange24h}%)` : '';
+
+    const mcUsd = pair.marketCap || pair.fdv || null;
+    const mcStr = formatUsd(mcUsd);
+
+    const volume24h = pair.volume?.h24 || null;
+    const volStr = formatUsd(volume24h);
+
+    const lpUsd = pair.liquidity?.usd || null;
+    const lpStr = formatUsd(lpUsd);
+
+    let supplyStr = '1B/1B';
+    if (mcUsd && priceUsd) {
+      const computedSupply = mcUsd / priceUsd;
+      const formattedSupply = formatNumber(computedSupply);
+      supplyStr = `${formattedSupply}/${formattedSupply}`;
+    }
+
+    const h1Buys = pair.txns?.h1?.buys || 0;
+    const h1Sells = pair.txns?.h1?.sells || 0;
+    const h1ChangeStr = priceChangeH1 !== null ? `${priceChangeH1 > 0 ? '+' : ''}${priceChangeH1}%` : '0%';
+
+    const ath = getAthInfo(mint, mcUsd);
+
+    const twitterLink = formatUrl(extraMeta.twitter || pair.info?.socials?.find(s => s.type === 'twitter')?.url || '');
+    const websiteLink = formatUrl(extraMeta.website || pair.info?.socials?.find(s => s.type === 'website')?.url || '');
+    const telegramLink = formatUrl(extraMeta.telegram || pair.info?.socials?.find(s => s.type === 'telegram')?.url || '');
+
+    const topHolders = rugData.topHolders || [];
+    let t10Pct = 0;
+    if (topHolders.length > 0) {
+      t10Pct = topHolders.slice(0, 10).reduce((acc, h) => acc + (h.pct || 0), 0);
+    }
+    const t10Str = `${t10Pct.toFixed(0)}%`;
+
+    const lpAddresses = new Set((rugData.markets || []).map(m => m.pubkey));
+    const individualHolders = topHolders.filter(h => !lpAddresses.has(h.owner) && h.pct < 90);
+    const thStr = individualHolders.slice(0, 5).map(h => h.pct ? h.pct.toFixed(1) : '0.0').join(' | ');
+
+    const creatorAddress = rugData.creator;
+    const creatorHolderObj = topHolders.find(h => h.owner === creatorAddress);
+    const creatorPct = creatorHolderObj ? creatorHolderObj.pct : 0;
+    const devVendStatus = creatorPct < 1 ? '🟢' : `🔴 (${creatorPct.toFixed(1)}%)`;
+
+    const dexPagoStatus = (pair.info?.imageUrl || pair.info?.socials?.length > 0) ? '🟢' : '🔴';
+
+    const redesList = [];
+    if (twitterLink) redesList.push(`<a href="${twitterLink}">𝕏</a>`);
+    if (telegramLink) redesList.push(`<a href="${telegramLink}">Telegram</a>`);
+    if (websiteLink) redesList.push(`<a href="${websiteLink}">Sitio Web</a>`);
+    redesList.push(`<a href="https://dexscreener.com/solana/${mint}">info</a>`);
+    const redesStr = redesList.length > 0 ? redesList.join(' • ') : 'Ninguna';
+
+    const msgLines = [
+      `<b>${name}</b> (<code>${symbol}</code>)`,
+      `<code>${mint}</code>`,
+      `├ <code>${mint.slice(0, 8)}...${mint.slice(-4)}</code>`,
+      `└ #SOL | 🌱 <b>${ageStr}</b> | ${holdersStr}`,
+      ``,
+      `<b>📊 Stats</b>`,
+      `├ Precio: <b>${priceFormatted}</b> ${priceChangeStr}`,
+      `├ MC: <b>${mcStr}</b>`,
+      `├ Vol: <b>${volStr}</b>`,
+      `├ LP: <b>${lpStr}</b>`,
+      `├ Sup: <b>${supplyStr}</b>`,
+      `├ 1H: <b>${h1ChangeStr}</b> 🟢 <b>${h1Buys}</b> 🔴 <b>${h1Sells}</b>`,
+      `└ ATH: <b>${ath.mcStr}</b> ${ath.pctStr} ${ath.timeStr}`,
+      ``,
+      `<b>🔗 Redes [${ageStr}]</b>`,
+      `└ ${redesStr}`,
+      ``,
+      `<b>🔒 Seguridad</b>`,
+      `├ Score: <b>${rugData.score || 0}</b>`,
+      `├ T10: <b>${t10Str}</b> | <b>${totalHolders}</b> (total)`,
+      `├ TH: <b>${thStr || 'N/D'}</b>`,
+      `├ Dev Vend: ${devVendStatus}`,
+      `└ DEX Pago: ${dexPagoStatus}`,
+      ``,
+      `<a href="https://neo.bullx.io/terminal?token=${mint}">DEF</a> • <a href="https://dexscreener.com/solana/${mint}">DS</a> • <a href="https://www.geckoterminal.com/solana/pools">GT</a> • <a href="https://solscan.io/token/${mint}">EXP</a> • <a href="https://birdeye.so/token/${mint}?chain=solana">%s</a>`,
+      `<a href="https://gmgn.ai/sol/token/${mint}">GM</a> • <a href="https://axiom.trade/token/${mint}">AXI</a> • <a href="https://t.me/trojanbot?start=r-user_${mint}">TRO</a> • <a href="https://t.me/TrenchBot?start=${mint}">TRT</a> • <a href="https://pump.fun/${mint}">FMO</a>`,
+      `<a href="https://www.okx.com/web3/dex/market/solana/${mint}">OKX</a> • <a href="https://photon-sol.tinyastro.io/en/lp/${mint}">BSD</a> • <a href="https://t.me/MaestroSniperBot?start=${mint}">MAE</a> • <a href="https://t.me/trojanbot?start=r-user_${mint}">TRM</a> • <a href="https://t.me/BloomSolanaBot?start=${mint}">BLO</a>`,
+      ``,
+      `⏱ <i>Actualizado: ${new Date().toLocaleTimeString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</i>`
+    ];
+
+    const messageText = msgLines.join('\n');
+
+    const replyMarkup = {
+      inline_keyboard: [
+        [
+          { text: '🗑️ Borrar', callback_data: 'delete_msg' },
+          { text: '🔄 Actualizar', callback_data: `refresh_${mint}` },
+          { text: '🌐 DexScreener', url: `https://dexscreener.com/solana/${mint}` }
+        ]
+      ]
+    };
+
+    if (messageIdToEdit) {
+      if (imageUrl) {
+        await bot.editMessageCaption(messageText, {
+          chat_id: chatId,
+          message_id: messageIdToEdit,
+          parse_mode: 'HTML',
+          reply_markup: replyMarkup
+        }).catch(async () => {
+          await bot.editMessageText(messageText, {
+            chat_id: chatId,
+            message_id: messageIdToEdit,
+            parse_mode: 'HTML',
+            reply_markup: replyMarkup
+          }).catch(console.error);
+        });
+      } else {
+        await bot.editMessageText(messageText, {
+          chat_id: chatId,
+          message_id: messageIdToEdit,
+          parse_mode: 'HTML',
+          reply_markup: replyMarkup
+        }).catch(console.error);
+      }
+    } else {
+      if (imageUrl) {
+        await bot.sendPhoto(chatId, imageUrl, {
+          caption: messageText,
+          parse_mode: 'HTML',
+          reply_markup: replyMarkup
+        }).catch(async (err) => {
+          console.warn(`Failed to send photo: ${err.message}. Sending text fallback.`);
+          await bot.sendMessage(chatId, messageText, {
+            parse_mode: 'HTML',
+            reply_markup: replyMarkup
+          });
+        });
+      } else {
+        await bot.sendMessage(chatId, messageText, {
+          parse_mode: 'HTML',
+          reply_markup: replyMarkup
+        });
+      }
+    }
+
+  } catch (error) {
+    console.error(`Error in sendTokenInfoReply for CA ${mint}:`, error.message);
+  }
+}
+
+// Listener de mensajes para consultas de CAs
+bot.on('message', async (msg) => {
+  const chatId = msg.chat.id;
+  const text = msg.text?.trim();
+  if (!text) return;
+
+  const caRegex = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+  
+  let mint = null;
+  if (text.startsWith('/p')) {
+    const parts = text.split(/\s+/);
+    if (parts.length > 1 && caRegex.test(parts[1])) {
+      mint = parts[1];
+    }
+  } else if (caRegex.test(text)) {
+    mint = text;
+  }
+
+  if (mint) {
+    console.log(`💬 Consulta de token recibida en chat ${chatId}: ${mint}`);
+    await sendTokenInfoReply(chatId, mint);
+  }
+});
+
+// Listener para callback queries (botones interactivos)
+bot.on('callback_query', async (query) => {
+  const chatId = query.message.chat.id;
+  const messageId = query.message.message_id;
+  const data = query.data;
+
+  if (data === 'delete_msg') {
+    await bot.deleteMessage(chatId, messageId).catch(console.error);
+    await bot.answerCallbackQuery(query.id).catch(() => {});
+  } else if (data.startsWith('refresh_')) {
+    const mint = data.split('_')[1];
+    await bot.answerCallbackQuery(query.id, { text: 'Actualizando datos...' }).catch(() => {});
+    await sendTokenInfoReply(chatId, mint, messageId);
+  }
+});
 
 // ─── HELPERS ────────────────────────────────────────────────────────────────
 
@@ -1231,6 +1564,7 @@ async function getParsedTransactionsInBatches(connection, signatures, batchSize 
 }
 
 // ─── ARRANQUE ───────────────────────────────────────────────────────────────
+loadAthCache();
 initHttpServer();
 initWebSocketServer();
 
