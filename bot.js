@@ -680,7 +680,7 @@ async function sendBuyAlert({ txSignature, dex, tokenInfo, mint, amountBought, s
     `👛 Wallet: \`${walletAddress.slice(0,8)}...${walletAddress.slice(-4)}\` (${label})`,
     ``,
     `🪙 Token: *${symbol}* (${name})`,
-    `📬 Mint: \`${mint}\``,
+    `📬 CA: \`${mint}\``,
     `💰 Compró: *${formatNumber(amountBought)} ${symbol}* ${valueUsd}`,
     `💸 Gastó: *${solStr}*`,
     `📈 Precio de compra: *${priceStr}*`,
@@ -705,6 +705,14 @@ async function sendBuyAlert({ txSignature, dex, tokenInfo, mint, amountBought, s
             {
               text: '🔗 Ver TX',
               url: `https://solscan.io/tx/${txSignature}`
+            }
+          ],
+          [
+            {
+              text: '📋 Copiar CA',
+              copy_text: {
+                text: mint
+              }
             }
           ]
         ]
@@ -735,7 +743,7 @@ async function sendSellAlert({ txSignature, dex, tokenInfo, mint, amountSold, so
     `👛 Wallet: \`${walletAddress.slice(0,8)}...${walletAddress.slice(-4)}\` (${label})`,
     ``,
     `🪙 Token: *${symbol}* (${name})`,
-    `📬 Mint: \`${mint}\``,
+    `📬 CA: \`${mint}\``,
     `💰 Vendió: *${formatNumber(amountSold)} ${symbol}* ${valueUsd}`,
     `💵 Recibió: *${solStr}*`,
     `📉 Precio de venta: *${priceStr}*`,
@@ -760,6 +768,14 @@ async function sendSellAlert({ txSignature, dex, tokenInfo, mint, amountSold, so
             {
               text: '🔗 Ver TX',
               url: `https://solscan.io/tx/${txSignature}`
+            }
+          ],
+          [
+            {
+              text: '📋 Copiar CA',
+              copy_text: {
+                text: mint
+              }
             }
           ]
         ]
