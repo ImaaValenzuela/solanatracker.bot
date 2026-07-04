@@ -8,3 +8,4 @@ dist/
 build/
 electron-ui/node_modules/
 tracked_wallets.json
+ath_cache.json
