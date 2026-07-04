@@ -56,7 +56,6 @@ const trackedTableBody  = document.getElementById('tracked-table-body');
 let ws = null;
 let alertsTotal = 0;
 const MAX_LOG_LINES = 250;
-let currentTrackedWallets = []; // Store active tracked wallets list
 let walletsToCompare = []; // Store list for comparison
 
 // Load saved WS url if present
@@ -176,7 +175,6 @@ btnClear.addEventListener('click', () => {
 // ── BOT MSG HANDLER ───────────────────────────────────────────────────────────
 function handleWSMessage(data) {
   if (data.type === 'status') {
-    currentTrackedWallets = data.wallets || [];
     setBotStatus(data.running, data.wallets, true);
     renderTrackedWalletsTable(data.wallets);
   } else if (data.type === 'log') {

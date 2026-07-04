@@ -41,7 +41,10 @@ module.exports = [
         webkitAudioContext: "readonly",
         setTimeout: "readonly",
         setInterval: "readonly",
-        Date: "readonly"
+        Date: "readonly",
+        alert: "readonly",
+        confirm: "readonly",
+        fetch: "readonly"
       }
     }
   }

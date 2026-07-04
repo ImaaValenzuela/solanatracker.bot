@@ -145,7 +145,7 @@ function initWebSocketServer() {
           }
           try {
             new PublicKey(address); // validate address
-          } catch (e) {
+          } catch {
             ws.send(JSON.stringify({ type: 'error', message: 'Invalid Solana address' }));
             return;
           }
